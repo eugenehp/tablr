@@ -130,7 +130,7 @@ static host (any sub-path works).
 
 ## Building from source
 
-Requirements: Rust (1.88+), Node 20+, [wasm-pack](https://rustwasm.github.io/wasm-pack/).
+Requirements: Rust (1.88+), Node 20+, [wasm-pack](https://github.com/drager/wasm-pack) 0.13+.
 
 ```sh
 cd web

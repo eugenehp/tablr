@@ -3,7 +3,7 @@ name: Pages
 # The web interface as a static site on GitHub Pages. Everything runs in the
 # visitor's browser; files are never uploaded. In-browser LaTeX (and the
 # fallback fonts for Chinese/Japanese/Korean/emoji in instant PDFs) needs TeX
-# Live files, which this job copies from Ubuntu's TeX Live; if that part
+# Live files, which this job copies from a TeX Live it installs; if that part
 # fails, the site is still deployed, with instant PDFs and every text format.
 on:
   push:
@@ -26,13 +26,16 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - uses: jetli/wasm-pack-action@v0.4.0
-      - uses: actions/setup-node@v4
+      # A current wasm-pack (the build uses --profile, wasm-pack 0.13+).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -42,15 +45,26 @@ jobs:
         working-directory: web
         run: npm ci && npm run build:wasm && npm run build
 
+      # Upstream TeX Live from CTAN (cached between runs), laid out like a
+      # normal installation; the collections cover the LaTeX packages tablr's
+      # documents load and the fallback fonts (DejaVu, Noto Emoji, IPAex,
+      # Fandol, UnBatang).
       - name: Install TeX Live
         id: texlive
         continue-on-error: true
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            texlive-latex-base texlive-latex-recommended texlive-latex-extra \
-            texlive-fonts-recommended texlive-fonts-extra texlive-publishers \
-            texlive-lang-chinese texlive-lang-japanese texlive-lang-korean
+        uses: teatimeguest/setup-texlive-action@v3
+        with:
+          packages: |
+            scheme-basic
+            collection-latexrecommended
+            collection-latexextra
+            collection-fontsrecommended
+            collection-fontsextra
+            collection-publishers
+            collection-plaingeneric
+            collection-langjapanese
+            collection-langchinese
+            collection-langkorean
 
       - name: Add in-browser LaTeX (TeX Live files, fonts)
         if: steps.texlive.outcome == 'success'
@@ -62,6 +76,8 @@ jobs:
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:8099/api/capabilities && break; sleep 1; done
           cd web
           # Which files LaTeX reads, from reference compiles against this TeX Live.
+          # Fails if any reference doesn't compile: the export below then never
+          # runs, and the site deploys without (rather than with broken) LaTeX.
           CHROME=$(command -v google-chrome) npm run build:latex-manifest -- http://127.0.0.1:8099
           npm run build
           npm run export:static -- http://127.0.0.1:8099

@@ -63,6 +63,7 @@ const docs = variants.map(
 
 const browser = await puppeteer.launch({ executablePath: chrome, headless: 'new' });
 const files = new Map(); // key -> status
+let failed = 0;
 try {
   const page = await browser.newPage();
   page.on('response', (r) => {
@@ -112,9 +113,17 @@ try {
         w.postMessage({ cmd: 'compilelatex' });
       });
       w.terminate();
-      return r.result === 'ok';
+      if (r.result === 'ok') return { ok: true };
+      // The TeX error (lines starting with "!") and its context, for the log.
+      const lines = (r.log ?? '').split('\n');
+      const errors = lines.flatMap((l, i) => (l.startsWith('!') ? [lines.slice(i, i + 4).join('\n')] : []));
+      return { ok: false, error: errors.slice(0, 2).join('\n') || lines.slice(-15).join('\n') };
     }, tex);
-    console.log(`reference ${i + 1}/${docs.length}: ${ok ? 'ok' : 'FAILED'} (${files.size} files so far)`);
+    console.log(`reference ${i + 1}/${docs.length}: ${ok.ok ? 'ok' : 'FAILED'} (${files.size} files so far)`);
+    if (!ok.ok) {
+      console.log(ok.error);
+      failed++;
+    }
   }
 } finally {
   await browser.close();
@@ -126,3 +135,7 @@ const out = here('../public/swiftlatex/manifest.json');
 writeFileSync(out, JSON.stringify({ files: list }, null, 0) + '\n');
 const found = list.filter((f) => f.status === 200).length;
 console.log(`wrote ${out}: ${found} files, ${list.length - found} known-missing`);
+if (failed) {
+  console.error(`${failed} reference document(s) failed to compile: this TeX Live lacks packages tablr needs`);
+  process.exit(1);
+}
