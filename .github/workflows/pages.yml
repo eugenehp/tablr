@@ -52,7 +52,7 @@ jobs:
       - name: Install TeX Live
         id: texlive
         continue-on-error: true
-        uses: teatimeguest/setup-texlive-action@v3
+        uses: TeX-Live/setup-texlive-action@v4
         with:
           packages: |
             scheme-basic
