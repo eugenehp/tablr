@@ -1,0 +1,8 @@
+/target
+web/node_modules
+web/dist
+web/public/swiftlatex/swiftlatexpdftex.fmt
+# Generated
+web/src/wasm
+*.tex.log
+.DS_Store

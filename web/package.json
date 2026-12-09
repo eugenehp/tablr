@@ -1,0 +1,34 @@
+{
+  "name": "tablr-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The tablr web interface: converts in the browser (WebAssembly), never uploads.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eugenehp/tablr.git",
+    "directory": "web"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:wasm": "wasm-pack build ../wasm --profile wasm --target web --out-dir ../web/src/wasm --out-name tablr",
+    "build": "vite build",
+    "build:all": "npm run build:wasm && vite build",
+    "build:format": "node scripts/build-format.mjs",
+    "preview": "vite preview",
+    "check": "svelte-check",
+    "build:latex-manifest": "node scripts/build-latex-manifest.mjs",
+    "export:static": "node scripts/export-static.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "puppeteer-core": "^26.1.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438"
+  }
+}

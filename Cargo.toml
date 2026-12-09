@@ -1,0 +1,52 @@
+[workspace]
+members = [".", "wasm"]
+resolver = "3"
+
+[package]
+name = "tablr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Excel/CSV tables to well-aligned Markdown, LaTeX (ACM), HTML, CSV and PDF; fits wide tables to the page. CLI, web UI and WebAssembly."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/eugenehp/tablr"
+homepage = "https://eugenehp.github.io/tablr/"
+readme = "README.md"
+keywords = ["table", "latex", "markdown", "excel", "pdf"]
+categories = ["command-line-utilities", "text-processing", "wasm"]
+exclude = ["/web/node_modules", "/web/dist", "/web/src/wasm", "/.github", "/target"]
+
+[dependencies]
+anyhow = "1.0.105"
+calamine = { version = "0.40.0", features = ["chrono"] }
+chrono = "0.4.45"
+clap = { version = "4.6.10", features = ["derive"] }
+csv = "1.4.0"
+miniz_oxide = "0.9.1"
+pdf-writer = "0.15.0"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+subsetter = "0.2.6"
+ttf-parser = "0.25.1"
+unicode-bidi = "0.3.18"
+unicode-width = "0.2.3"
+
+# Native only: the web server, the LaTeX process runner and their helpers.
+# The library also builds for wasm32 (the in-browser UI).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum = "0.8.9"
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+
+[dev-dependencies]
+rust_xlsxwriter = "0.105.0"
+
+# The browser build: smaller download, still fast (`npm run build:wasm`).
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

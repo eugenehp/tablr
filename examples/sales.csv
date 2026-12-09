@@ -1,0 +1,9 @@
+Region,Rep,Product,Units,Revenue,Margin,Closed,Notes
+EU,Ana Müller,Widget Pro,120,"$14,400.00",32%,2026-03-14,Renewal & upsell
+US,Bob Smith,Widget,45,"$2,250.00",18%,2026-02-02,
+US,Carla Díaz,Gadget_X,300,"$45,000.00",41%,2026-04-21,Largest deal of Q2 — multi-year
+APAC,Dan Wu,Widget,15,$750.00,12%,2026-01-30,Pilot
+EU,Eve Novak,Gadget_X,80,"$12,000.00",38%,2026-05-05,
+US,Frank O'Neil,Widget Pro,60,"$7,200.00",(5%),2026-06-11,Discounted 100% of setup fee
+APAC,Gita Rao,Widget Pro,210,"$25,200.00",35%,2026-06-30,Two sites
+EU,Hugo Lefèvre,Widget,5,$250.00,9%,2026-07-07,
