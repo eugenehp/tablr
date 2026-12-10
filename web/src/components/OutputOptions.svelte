@@ -67,6 +67,16 @@
       </select>
     </label>
     <label>Label <input type="text" bind:value={out.label} placeholder="tab:results" /></label>
+    {#if format === 'latex' && !out.standalone}
+      <label
+        title="Here: the table sits where you paste it and long tables continue in the next column and page. Float: LaTeX places it (top of a column, a page of floats)."
+        >Placement
+        <select bind:value={out.placement}>
+          <option value="here">here (flows across columns/pages)</option>
+          <option value="float">float (LaTeX places it)</option>
+        </select>
+      </label>
+    {/if}
   </div>
   <div class="checks">
     <label class="check"><input type="checkbox" bind:checked={out.striped} /> Striped rows</label>

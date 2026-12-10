@@ -103,6 +103,7 @@ export function buildArgs(s) {
     if (o.template === 'acm' && o.acmFormat !== 'sigconf') a.push('--acm-format', o.acmFormat);
     if (o.latexStyle !== 'booktabs') a.push('--latex-style', o.latexStyle);
     if (o.label) a.push('--label', o.label);
+    if (f === 'latex' && !o.standalone && o.placement === 'float') a.push('--placement', 'float');
     for (const flag of ['longtable', 'wide', 'striped']) if (o[flag]) a.push(`--${flag}`);
     if (o.fit !== 'auto') a.push('--fit', o.fit);
     if (o.fit === 'split' && +o.repeatColumns !== 1) a.push('--repeat-columns', String(+o.repeatColumns || 0));

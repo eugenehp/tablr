@@ -1318,6 +1318,8 @@ mod tests {
             landscape: false,
             margin: "2cm",
             continued: false,
+            inline: false,
+            placement: crate::render::Placement::Float,
             col_padding: None,
             row_padding: None,
             rotate_headers: RotateHeaders::Auto,

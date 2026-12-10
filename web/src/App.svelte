@@ -78,6 +78,7 @@
     fontSize: '',
     margin: '2cm',
     longtable: false,
+    placement: 'here',
     wide: false,
     fit: 'auto',
     repeatColumns: 1,

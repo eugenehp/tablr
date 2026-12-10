@@ -55,6 +55,19 @@ impl View {
         }
     }
 
+    /// The same table with only these rows.
+    pub fn rows_range(&self, rows: std::ops::Range<usize>) -> View {
+        View {
+            rows: self.rows[rows.clone()].to_vec(),
+            rotate_cells: if self.rotate_cells.is_empty() {
+                Vec::new()
+            } else {
+                self.rotate_cells[rows].to_vec()
+            },
+            ..self.clone()
+        }
+    }
+
     /// Cell `(row, column)` is set vertically.
     pub fn is_vertical(&self, row: usize, col: usize) -> bool {
         self.vertical_lines(row, col) > 0
@@ -244,6 +257,15 @@ pub enum CellRotation {
     Prefer,
 }
 
+/// Where a LaTeX fragment goes in the paper.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum Placement {
+    /// Where it is pasted, rows continuing in the next column and page
+    Here,
+    /// A floating table LaTeX places itself (top of a column, a page of floats, ...)
+    Float,
+}
+
 /// The environment for tables that break across pages.
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 pub enum LongTableEnv {
@@ -330,6 +352,7 @@ impl AcmFormat {
     }
 }
 
+#[derive(Clone)]
 pub struct LatexOptions<'a> {
     pub template: Template,
     pub acm_format: AcmFormat,
@@ -352,6 +375,10 @@ pub struct LatexOptions<'a> {
     /// This table continues an earlier one (a column split): reuse its number
     /// and mark the caption "(continued)".
     pub continued: bool,
+    /// A fragment placed where it stands instead of floating (a table whose
+    /// rows continue in further tables, which must stay in order).
+    pub inline: bool,
+    pub placement: Placement,
     /// Space on each side of every column (`\\tabcolsep`), e.g. `3pt`.
     pub col_padding: Option<&'a str>,
     /// Row spacing factor (`\\arraystretch`), 1.0 = LaTeX default.
@@ -602,8 +629,26 @@ pub fn latex(v: &View, o: &LatexOptions) -> String {
     if o.standalone {
         document(&b.tex, b.long, o)
     } else {
-        format!("{}\n{}", requires_note(std::slice::from_ref(&b), o), b.tex)
+        format!(
+            "{}{}",
+            fragment_header(&b.tex, std::slice::from_ref(&b), o),
+            b.tex
+        )
     }
+}
+
+/// A fragment set where it stands as a TeX \\halign, whose rows break across
+/// columns and pages (two-column papers included) with only kernel commands.
+/// Not for what needs a box around the whole table: scaling, rotation,
+/// stripes, or spanning both columns.
+pub fn flows(o: &LatexOptions) -> bool {
+    !o.standalone
+        && o.placement == Placement::Here
+        && !o.landscape
+        && !o.scale
+        && !o.longtable
+        && !o.striped
+        && !(o.wide && o.template == Template::Acm && o.acm_format.two_column())
 }
 
 /// Render one table (tabular or longtable, captioned, maybe rotated).
@@ -613,20 +658,39 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
     // estimated height (see fit::table_height), not here.
     let use_long = o.longtable;
     let grid = o.style == LatexStyle::Grid;
+    // Fragments are pasted into someone else's paper, so they use only what
+    // acmart (or article with graphicx) has: wrapped columns are plain p{}
+    // with the alignment inside each cell, and rows end in \tabularnewline.
+    let frag = !o.standalone;
+    let flow = flows(o);
+    let eol = if flow {
+        "\\cr"
+    } else if frag {
+        "\\tabularnewline"
+    } else {
+        "\\\\"
+    };
+    let ragged = |a: Align| match a {
+        Align::Left => "\\raggedright",
+        Align::Right => "\\raggedleft",
+        Align::Center => "\\centering",
+    };
+    // Alignment for a cell of a wrapped column in a fragment.
+    let cell_align = |c: usize, t: String| {
+        if frag && v.widths[c].is_some() && !t.is_empty() {
+            format!("{} {t}", ragged(v.aligns[c]))
+        } else {
+            t
+        }
+    };
 
     let specs: Vec<String> = v
         .aligns
         .iter()
         .zip(&v.widths)
         .map(|(a, w)| match w {
-            Some(w) => {
-                let ragged = match a {
-                    Align::Left => "\\raggedright",
-                    Align::Right => "\\raggedleft",
-                    Align::Center => "\\centering",
-                };
-                format!(">{{{ragged}\\arraybackslash}}p{{{w}}}")
-            }
+            Some(w) if frag => format!("p{{{w}}}"),
+            Some(w) => format!(">{{{}\\arraybackslash}}p{{{w}}}", ragged(*a)),
             None => match a {
                 Align::Left => "l",
                 Align::Right => "r",
@@ -661,8 +725,55 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
         LatexStyle::Grid => ("\\hline", "\\hline", "\\hline", "\\hline"),
         LatexStyle::Plain => ("", "\\hline", "", ""),
     };
+    // In a flowing table, rules are rows of leaders across the table's own
+    // width (a \\noalign rule would span the whole line). No break around
+    // them, except after rules between body rows.
+    let flow_rule = |width: &str, above: &str, below: &str, keep_after: bool| {
+        format!(
+            "\\noalign{{\\nobreak{above}}}\\multispan{{{n}}}\\leaders\\hrule height{width}\\hfill\\cr\n{}",
+            if keep_after || !below.is_empty() {
+                format!("\\noalign{{\\nobreak{below}}}\n")
+            } else {
+                String::new()
+            }
+        )
+    };
+    let flow_rules = |kind: &str| -> String {
+        match kind {
+            "\\toprule" => flow_rule(
+                "\\heavyrulewidth",
+                "\\vskip\\abovetopsep",
+                "\\vskip\\belowrulesep",
+                true,
+            ),
+            "\\midrule" => flow_rule(
+                "\\lightrulewidth",
+                "\\vskip\\aboverulesep",
+                "\\vskip\\belowrulesep",
+                true,
+            ),
+            "\\bottomrule" => flow_rule(
+                "\\heavyrulewidth",
+                "\\vskip\\aboverulesep",
+                "\\vskip\\belowbottomsep",
+                true,
+            ),
+            "\\hline" => flow_rule("\\arrayrulewidth", "", "", true),
+            _ => String::new(),
+        }
+    };
+    let between_flow = if between.is_empty() {
+        String::new()
+    } else {
+        flow_rule("\\arrayrulewidth", "", "", false)
+    };
+    let between = if flow {
+        between_flow.trim_end()
+    } else {
+        between
+    };
     let header_row = format!(
-        "{} \\\\",
+        "{} {eol}",
         v.headers
             .iter()
             .enumerate()
@@ -680,9 +791,12 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
                         .iter()
                         .map(|l| format!("\\textbf{{{}}}", escape_latex(l)))
                         .collect();
-                    return format!(
-                        "\\begin{{tabular}}[b]{{@{{}}{a}@{{}}}}{}\\end{{tabular}}",
-                        rows.join("\\\\")
+                    return cell_align(
+                        i,
+                        format!(
+                            "\\begin{{tabular}}[b]{{@{{}}{a}@{{}}}}{}\\end{{tabular}}",
+                            rows.join("\\\\")
+                        ),
                     );
                 } else {
                     format!("\\textbf{{{}}}", escape_latex(h))
@@ -691,7 +805,7 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
                     // Reads bottom to top, standing on the header's baseline.
                     format!("\\rotatebox{{90}}{{{h}}}")
                 } else {
-                    h
+                    cell_align(i, h)
                 }
             })
             .collect::<Vec<_>>()
@@ -719,11 +833,11 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
                     };
                     vertical_text(&inner, o.vertical_up)
                 } else {
-                    t
+                    cell_align(c, t)
                 }
             })
             .collect();
-        writeln!(body, "{} \\\\", cells.join(" & ")).unwrap();
+        writeln!(body, "{} {eol}", cells.join(" & ")).unwrap();
         if !between.is_empty() && i + 1 < v.rows.len() {
             writeln!(body, "{between}").unwrap();
         }
@@ -737,7 +851,7 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
     };
 
     // A continuation reuses the number of the table it continues.
-    let back = if o.continued {
+    let back = if o.continued && o.caption.is_some() {
         "\\addtocounter{table}{-1}\n"
     } else {
         ""
@@ -756,7 +870,35 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
     let mut floated = false;
 
     let mut t = String::new();
-    if use_long && o.long_env == LongTableEnv::Supertabular {
+    if flow {
+        t = flow_table(
+            v,
+            o,
+            &header_row,
+            &body,
+            &flow_rules(top),
+            &flow_rules(mid),
+            &flow_rules(bottom),
+        );
+        let mut c = format!(
+            "\\par\\addvspace{{\\intextsep}}\n\\begingroup\n{}",
+            group_prefix(o)
+        );
+        if caption.is_some() || label.is_some() {
+            // Kept with the first rows; \\caption works wherever \\@captype is set.
+            c.push_str("\\noindent\\begin{minipage}{\\linewidth}\n\\expandafter\\def\\csname @captype\\endcsname{table}%\n");
+            c.push_str(back);
+            if let Some(cap) = &caption {
+                writeln!(c, "\\caption{{{cap}}}").unwrap();
+            }
+            if let Some(l) = label {
+                writeln!(c, "\\label{{{l}}}").unwrap();
+            }
+            c.push_str("\\end{minipage}\\par\\nobreak\n");
+        }
+        t = format!("{c}{t}\\endgroup\n\\par\\addvspace{{\\intextsep}}\n");
+        floated = true;
+    } else if use_long && o.long_env == LongTableEnv::Supertabular {
         // Same layout as the longtable below: first header, repeated header,
         // "continued" footer, closing rule.
         let head = format!("{}{header_row}\n{}", rule(top), rule(mid));
@@ -806,7 +948,12 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
         t.push_str(&body);
         t.push_str(&rule(bottom));
         t.push_str("\\end{tabular}\n");
-        if o.scale {
+        if o.scale && frag {
+            // Shrunk to the line width only when wider (graphicx, no adjustbox).
+            t = format!(
+                "\\setbox0=\\hbox{{%\n{t}}}%\n\\ifdim\\wd0>\\linewidth\\resizebox{{\\linewidth}}{{!}}{{\\usebox0}}\\else\\usebox0\\fi\n"
+            );
+        } else if o.scale {
             t = format!("\\begin{{adjustbox}}{{max width=\\linewidth}}\n{t}\\end{{adjustbox}}\n");
         }
         if o.standalone {
@@ -820,16 +967,48 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
                 writeln!(c, "\\label{{{l}}}").unwrap();
             }
             t = format!("{c}{t}\\end{{center}}\n");
-        } else if rotated || caption.is_some() || label.is_some() {
+        } else if (o.inline || (frag && o.placement == Placement::Here))
+            && !rotated
+            && !(o.wide && o.template == Template::Acm && o.acm_format.two_column())
+        {
+            // Kept together and in order; moves to the next column or page
+            // when it doesn't fit. \caption works wherever \@captype is set.
+            let mut c = format!(
+                "\\par\\noindent\\begin{{minipage}}{{\\linewidth}}\n\\centering\n{}{back}",
+                group_prefix(o)
+            );
+            floated = true;
+            if let Some(cap) = &caption {
+                writeln!(
+                    c,
+                    "\\expandafter\\def\\csname @captype\\endcsname{{table}}%\n\\caption{{{cap}}}"
+                )
+                .unwrap();
+            }
+            if let Some(l) = label {
+                writeln!(c, "\\label{{{l}}}").unwrap();
+            }
+            t = format!("{c}{t}\\end{{minipage}}\\par\n");
+        } else if rotated {
+            // A page of its own, turned with \rotatebox (graphicx) rather than
+            // sidewaystable, which needs the rotating package.
             let two_col = o.template == Template::Acm && o.acm_format.two_column();
-            let env = match (rotated, o.wide || two_col) {
-                // In two-column papers a rotated table takes a whole page.
-                (true, true) => "sidewaystable*",
-                (true, false) => "sidewaystable",
-                (false, true) if o.wide => "table*",
-                _ => "table",
-            };
-            let place = if rotated { "" } else { "[htbp]" };
+            let env = if o.wide || two_col { "table*" } else { "table" };
+            let mut f = format!(
+                "\\begin{{{env}}}[p]\n\\centering\n\\rotatebox{{90}}{{\\begin{{minipage}}{{\\textheight}}\n\\centering\n{}{back}",
+                group_prefix(o)
+            );
+            floated = true;
+            if let Some(c) = &caption {
+                writeln!(f, "\\caption{{{c}}}").unwrap();
+            }
+            if let Some(l) = label {
+                writeln!(f, "\\label{{{l}}}").unwrap();
+            }
+            t = format!("{f}{t}\\end{{minipage}}}}\n\\end{{{env}}}\n");
+        } else if caption.is_some() || label.is_some() {
+            let env = if o.wide { "table*" } else { "table" };
+            let place = "[htbp]";
             // ACM style (and good practice generally): caption above the table.
             // Floats reset to \\normalsize, so size and striping go inside.
             let mut f = format!(
@@ -858,36 +1037,115 @@ pub fn latex_body(v: &View, o: &LatexOptions) -> Body {
     }
 }
 
-/// The `\usepackage` line a fragment needs, as a comment above it.
-pub fn requires_note(bodies: &[Body], o: &LatexOptions) -> String {
+/// The \\halign of a flowing table: centred, rows that break across columns
+/// and pages, columns padded like tabular's (struts, \\tabcolsep, p{} boxes).
+fn flow_table(
+    v: &View,
+    o: &LatexOptions,
+    header_row: &str,
+    body: &str,
+    top: &str,
+    mid: &str,
+    bottom: &str,
+) -> String {
+    let n = v.headers.len();
+    let grid = o.style == LatexStyle::Grid;
+    let height = "\\arraystretch\\ht\\strutbox";
+    let depth = "\\arraystretch\\dp\\strutbox";
+    let strut = format!("\\vrule height{height} depth{depth} width0pt");
+    let templates: Vec<String> = (0..n)
+        .map(|c| {
+            let pad = if v.has_vertical(c) {
+                format!("\\hskip{VERTICAL_SEP_PT}pt")
+            } else {
+                "\\hskip\\tabcolsep".to_string()
+            };
+            let inner = match &v.widths[c] {
+                // As tabular's p{}: a top-aligned paragraph box with struts.
+                Some(w) => format!(
+                    "\\vtop\\bgroup\\hsize={w}\\relax\\linewidth\\hsize\\csname @arrayparboxrestore\\endcsname\\everypar{{\\vrule height{height} width0pt\\everypar{{}}}}#\\ifhmode\\unskip\\vrule depth{depth} width0pt\\fi\\par\\egroup"
+                ),
+                None => match v.aligns[c] {
+                    Align::Left => format!("{strut}#\\hfil"),
+                    Align::Right => format!("\\hfil{strut}#"),
+                    Align::Center => format!("\\hfil{strut}#\\hfil"),
+                },
+            };
+            let rule = if grid { "\\vrule width\\arrayrulewidth" } else { "" };
+            let left = if c == 0 { rule } else { "" };
+            format!("{left}{pad}{inner}{pad}{rule}")
+        })
+        .collect();
+    let mut t = String::new();
+    // Rows touch, as in tabular; the space between them is where columns
+    // and pages may break.
+    t.push_str("\\baselineskip=0pt \\lineskip=0pt \\lineskiplimit=0pt\n");
+    writeln!(
+        t,
+        "\\tabskip=0pt plus 1fil\n\\halign to\\linewidth{{\\tabskip=0pt\n{}\\tabskip=0pt plus 1fil\\cr",
+        templates.join("&\n")
+    )
+    .unwrap();
+    t.push_str(top);
+    writeln!(t, "{header_row}").unwrap();
+    t.push_str(mid);
+    t.push_str(body);
+    t.push_str(bottom);
+    t.push_str("}\n");
+    t
+}
+
+/// What goes above a fragment so it compiles when pasted into a paper: the
+/// symbol macros it uses (defined only if missing), and, as a comment, any
+/// package the paper's class doesn't already load (none for acmart, unless
+/// `--longtable` was asked for).
+pub fn fragment_header(tex: &str, bodies: &[Body], o: &LatexOptions) -> String {
     let any = |f: fn(&Body) -> bool| bodies.iter().any(f);
-    let mut pkgs = vec!["array"];
-    // acmart already loads booktabs.
-    if o.style == LatexStyle::Booktabs && o.template != Template::Acm {
+    let acm = o.template == Template::Acm;
+    let mut pkgs = Vec::new();
+    if !acm && o.style == LatexStyle::Booktabs {
         pkgs.push("booktabs");
     }
     if any(|b| b.long) {
         pkgs.push("longtable");
     }
-    if any(|b| b.scaled) {
-        pkgs.push("adjustbox");
-    }
-    if any(|b| b.rotated && !b.long) {
-        pkgs.push("rotating");
-    } else if o.template != Template::Acm
-        && (o.rotate_headers == RotateHeaders::On || bodies.iter().any(|b| b.rotated_headers))
-    {
-        // \\rotatebox; rotating loads graphicx itself, and so does acmart.
-        pkgs.push("graphicx");
-    }
     if any(|b| b.rotated && b.long) {
         pkgs.push("pdflscape");
     }
-    let mut req = format!("% Requires: \\usepackage{{{}}}", pkgs.join(","));
-    if o.striped {
-        req.push_str(" \\usepackage[table]{xcolor}");
+    // \rotatebox and \resizebox; acmart loads graphicx.
+    if !acm && any(|b| b.rotated_headers || b.scaled || b.rotated) {
+        pkgs.push("graphicx");
     }
-    req
+    if !acm && tex.contains("\\checkmark") {
+        pkgs.push("amssymb");
+    }
+    let mut out = String::new();
+    if !pkgs.is_empty() {
+        writeln!(out, "% Requires: \\usepackage{{{}}}", pkgs.join(",")).unwrap();
+    }
+    if o.striped {
+        out.push_str(if acm {
+            "% Row stripes need \\PassOptionsToPackage{table}{xcolor} before \\documentclass\n"
+        } else {
+            "% Row stripes need \\usepackage[table]{xcolor}\n"
+        });
+    }
+    // Symbols as LaTeX commands, which every engine sets; text pdfLaTeX
+    // can't set (CJK, emoji, other scripts) as itself under XeLaTeX or
+    // LuaLaTeX and as '?' under pdfLaTeX.
+    let unicode = "\\ifdefined\\XeTeXrevision#1\\else\\ifdefined\\directlua#1\\else?\\fi\\fi";
+    for (name, def) in [
+        ("tablrsym", "[2]{#2}".to_string()),
+        ("tablrother", format!("[1]{{{unicode}}}")),
+        ("tablrcjk", format!("[1]{{{unicode}}}")),
+        ("tablremoji", format!("[1]{{{unicode}}}")),
+        ("tablrrtl", format!("[1]{{{unicode}}}")),
+    ] {
+        if tex.contains(&format!("\\{name}{{")) {
+            writeln!(out, "\\providecommand{{\\{name}}}{def}").unwrap();
+        }
+    }
+    out
 }
 
 fn group_prefix(o: &LatexOptions) -> String {
@@ -901,7 +1159,15 @@ fn group_prefix(o: &LatexOptions) -> String {
     if let Some(fs) = o.font_size {
         writeln!(prefix, "{}", fs.command()).unwrap();
     }
-    if o.striped {
+    if o.striped && !o.standalone {
+        // \rowcolors exists only with xcolor's table option; without it the
+        // table is simply unstriped.
+        writeln!(
+            prefix,
+            "\\ifdefined\\rowcolors\\rowcolors{{2}}{{gray!12}}{{white}}\\fi"
+        )
+        .unwrap();
+    } else if o.striped {
         writeln!(prefix, "\\rowcolors{{2}}{{gray!12}}{{white}}").unwrap();
     }
     prefix

@@ -211,6 +211,9 @@ pub struct Cli {
     /// Use longtable (breaks across pages; automatic in documents over 40 rows)
     #[arg(long, help_heading = "LaTeX / PDF")]
     pub longtable: bool,
+    /// Where a LaTeX fragment goes: here (where pasted; long tables continue in the next column and page) or float
+    #[arg(long, value_enum, default_value = "here", help_heading = "LaTeX / PDF")]
+    pub placement: render::Placement,
     /// Span both columns (table*) in two-column layouts
     #[arg(long, help_heading = "LaTeX / PDF")]
     pub wide: bool,
@@ -619,6 +622,8 @@ pub fn latex_options(cli: &Cli, standalone: bool) -> render::LatexOptions<'_> {
         landscape: cli.landscape || cli.orientation == Orientation::Landscape,
         margin: &cli.margin,
         continued: false,
+        inline: false,
+        placement: cli.placement,
         col_padding: cli.col_padding.as_deref().map(str::trim),
         row_padding: cli.row_padding,
         // Auto is decided by the fitter; without fitting it means off.
@@ -661,7 +666,30 @@ pub fn fitted<'a>(
     }
     // Only a standalone document turns its page on its own.
     let may_turn = standalone && cli.orientation == Orientation::Auto && !cli.landscape;
-    let plan = fit::plan(&view, &opts, may_turn);
+    let mut plan = fit::plan(&view, &opts, may_turn);
+    // A fragment too wide for one column of a two-column paper spans both
+    // (table*) rather than shrinking or losing columns to further parts.
+    if !standalone
+        && plan.scale
+        && !opts.wide
+        && !opts.landscape
+        && cli.fit != fit::FitMode::Split
+        && opts.template == Template::Acm
+        && opts.acm_format.two_column()
+    {
+        let mut wide = latex_options(cli, standalone);
+        wide.wide = true;
+        let wide_plan = fit::plan(&view, &wide, false);
+        if !wide_plan.scale || wide_plan.scale_factor > plan.scale_factor {
+            opts.wide = true;
+            plan = wide_plan;
+            plan.note = if plan.note.is_empty() {
+                "spans both columns".to_string()
+            } else {
+                format!("spans both columns; {}", plan.note)
+            };
+        }
+    }
     opts.font_size = plan.font_size;
     opts.landscape = plan.landscape;
     opts.scale = plan.scale;
@@ -689,6 +717,10 @@ pub fn fitted<'a>(
 
 /// Scaling below this is unreadable; auto-fit splits the columns instead.
 pub const MIN_READABLE_SCALE: f64 = 0.8;
+
+/// A fragment (pasted into a paper) keeps its columns together, spanning both
+/// columns and scaling, unless that leaves the text illegibly small.
+pub const MIN_FRAGMENT_SCALE: f64 = 0.3;
 
 /// The LaTeX for a table, fitted to the page. Wide tables are shrunk, wrapped
 /// or turned; columns that still don't fit (or `--fit split`) continue in
@@ -721,9 +753,17 @@ pub fn layout<'a>(view: &View, cli: &'a Cli, standalone: bool) -> Layout<'a> {
         let factor = fit::plan(view, &opts, false).scale_factor;
         // A longtable can't be scaled at all, and a tiny table is unreadable:
         // put the columns that don't fit on the next page instead.
-        if opts.scale && (too_tall || factor < MIN_READABLE_SCALE) {
+        // Fragments keep every column together (spanning both columns or
+        // scaled); documents, with whole pages to fill, split instead.
+        let unreadable = if standalone {
+            too_tall || factor < MIN_READABLE_SCALE
+        } else {
+            factor < MIN_FRAGMENT_SCALE
+        };
+        if opts.scale && unreadable {
             split = true;
             split_opts.landscape = opts.landscape;
+            split_opts.wide = opts.wide;
             split_opts.font_size = cli.font_size.or(Some(FontSize::Footnotesize));
         }
     }
@@ -736,8 +776,6 @@ pub fn layout<'a>(view: &View, cli: &'a Cli, standalone: bool) -> Layout<'a> {
         notes.push(format!("columns split into {} parts", groups.len()));
     }
 
-    let two_column_fragment =
-        !standalone && cli.template == Template::Acm && cli.acm_format.two_column();
     let mut parts = Vec::new();
     let mut doc_opts = latex_options(cli, standalone);
     for (i, cols) in groups.iter().enumerate() {
@@ -750,17 +788,22 @@ pub fn layout<'a>(view: &View, cli: &'a Cli, standalone: bool) -> Layout<'a> {
         let mut part_notes: Vec<String> = note.into_iter().collect();
         let (h, page) =
             fit::table_height(&part, &opts, i == 0 && standalone && cli.title.is_some());
+        #[allow(clippy::single_range_in_vec_init)] // one run of rows
+        let mut chunks = vec![0..part.rows.len()];
         if !opts.longtable && h > page * 0.95 {
-            if two_column_fragment {
-                part_notes.push(
-                    "taller than a page: longtable is unavailable in two-column papers; \
-                     try --orientation landscape or fewer rows"
-                        .into(),
-                );
-            } else {
+            if render::flows(&opts) {
+                // Set where it stands, its rows simply continue.
+                part_notes.push("rows continue in the next column or page".into());
+            } else if standalone {
                 // Rows that don't fit continue on the next page.
                 opts.longtable = true;
                 part_notes.push("rows can continue on the next page".into());
+            } else {
+                // A fragment goes into someone else's paper, where longtable
+                // may be missing (acmart) or impossible (two columns): the
+                // rows continue in further tables instead.
+                chunks = row_chunks(&part, &opts, page);
+                part_notes.push(format!("rows continue over {} tables", chunks.len()));
             }
         }
         for n in part_notes {
@@ -771,13 +814,46 @@ pub fn layout<'a>(view: &View, cli: &'a Cli, standalone: bool) -> Layout<'a> {
             });
         }
         doc_opts.landscape |= opts.landscape;
-        parts.push((part, opts));
+        if chunks.len() == 1 {
+            parts.push((part, opts));
+        } else {
+            for (k, rows) in chunks.into_iter().enumerate() {
+                let mut o = opts.clone();
+                o.continued = i > 0 || k > 0;
+                o.inline = true;
+                parts.push((part.rows_range(rows), o));
+            }
+        }
     }
     Layout {
         parts,
         doc: doc_opts,
         notes,
     }
+}
+
+/// Split a fragment's rows into runs that each fit a page (at least one row each).
+fn row_chunks(v: &View, o: &render::LatexOptions, page: f64) -> Vec<std::ops::Range<usize>> {
+    let n = v.rows.len();
+    let fits =
+        |r: std::ops::Range<usize>| fit::table_height(&v.rows_range(r), o, false).0 <= page * 0.92;
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < n {
+        // The longest run from `start` that fits.
+        let (mut lo, mut hi) = (start + 1, n);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(start..mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        out.push(start..lo);
+        start = lo;
+    }
+    out
 }
 
 /// A PDF typeset by tablr itself (see [`crate::draw`]), following [`layout`].
@@ -827,7 +903,7 @@ pub fn latex_document(view: &View, cli: &Cli, standalone: bool) -> (String, Opti
         let one_column = bodies.len() > 1 || bodies.iter().any(|b| b.long);
         render::document(&tex, one_column, doc_opts)
     } else {
-        format!("{}\n{tex}", render::requires_note(&bodies, doc_opts))
+        format!("{}{tex}", render::fragment_header(&tex, &bodies, doc_opts))
     };
     (tex, layout.note())
 }

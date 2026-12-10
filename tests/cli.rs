@@ -222,13 +222,15 @@ fn latex_escapes_and_acm_template() {
         "tab:x",
         "-f",
         "latex",
+        "--placement",
+        "float",
     ]);
     assert!(
         frag.contains("\\begin{table}[htbp]\n\\centering\n\\caption{A \\& B}\n\\label{tab:x}"),
         "{frag}"
     );
     assert!(
-        frag.contains("Widget Pro & Renewal \\& upsell \\\\"),
+        frag.contains("Widget Pro & Renewal \\& upsell \\tabularnewline"),
         "{frag}"
     );
     assert!(frag.contains("\\toprule"));
@@ -384,12 +386,96 @@ fn wide_tables_are_fitted_split_or_rotated() {
     assert_eq!(frag.matches("\\caption{Q (continued)}").count(), parts - 1);
     assert_eq!(frag.matches("\\addtocounter{table}{-1}").count(), parts - 1);
 
-    // Landscape in a fragment rotates the table itself.
+    // Landscape in a fragment rotates the table itself, on its own page,
+    // with graphicx (which acmart loads) rather than the rotating package.
     let frag = ok(&[&wide, "-f", "latex", "--landscape", "--caption", "R"]);
     assert!(
-        frag.contains("\\begin{sidewaystable*}") && frag.contains("rotating"),
+        frag.contains("\\begin{table*}[p]") && frag.contains("\\rotatebox{90}{\\begin{minipage}"),
         "{frag}"
     );
+    assert!(!frag.contains("Requires"), "{frag}");
+}
+
+#[test]
+fn fragments_paste_into_an_acmart_paper() {
+    // Nothing beyond what acmart loads: no array, adjustbox, rotating,
+    // longtable or xcolor[table]; symbol macros come with the fragment.
+    let dir = tempfile::tempdir().unwrap();
+    let csv = write(
+        dir.path(),
+        "t.csv",
+        &format!(
+            "ID,Task,Notes\n{}",
+            (0..150)
+                .map(|i| format!("{i},Task {i},some notes that are a little long to wrap ≥ ✓\n"))
+                .collect::<String>()
+        ),
+    );
+    let (_, frag, err) = tablr(&[&csv, "-f", "latex", "--caption", "C", "--striped"]);
+    assert!(err.contains("rows continue over"), "{err}");
+    for banned in [
+        "arraybackslash",
+        "adjustbox",
+        "sidewaystable",
+        "longtable",
+        "Requires",
+    ] {
+        assert!(!frag.contains(banned), "{banned} in {frag}");
+    }
+    assert!(frag.starts_with("% Row stripes need"), "{frag}");
+    assert!(
+        frag.contains("\\providecommand{\\tablrsym}[2]{#2}"),
+        "{frag}"
+    );
+    assert!(frag.contains("\\ifdefined\\rowcolors"), "{frag}");
+    // Continued parts stay in order: placed, not floated.
+    assert!(!frag.contains("\\begin{table}"), "{frag}");
+    assert_eq!(
+        frag.matches("\\caption{C (continued)}").count() + 1,
+        frag.matches("\\begin{minipage}").count()
+    );
+    // Wrapped columns take their alignment inside each cell.
+    assert!(
+        frag.contains("p{") && frag.contains("\\raggedright some notes"),
+        "{frag}"
+    );
+
+    // By default a fragment is set where it is pasted, as one \halign whose
+    // rows continue in the next column and page.
+    let (_, frag, err) = tablr(&[&csv, "-f", "latex"]);
+    assert!(err.contains("rows continue in the next column"), "{err}");
+    assert_eq!(frag.matches("\\halign").count(), 1, "{frag}");
+    assert!(
+        !frag.contains("\\begin{table") && !frag.contains("minipage"),
+        "{frag}"
+    );
+    // A continuation without a caption leaves the table counter alone.
+    assert!(!frag.contains("addtocounter"), "{frag}");
+
+    // Too wide for one column: spans both, every column in one table.
+    let wide = write(
+        dir.path(),
+        "w.csv",
+        &format!(
+            "{}\n{}\n",
+            (0..9)
+                .map(|i| format!("Heading {i}"))
+                .collect::<Vec<_>>()
+                .join(","),
+            (0..9)
+                .map(|i| format!("value number {i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    );
+    let (_, frag, err) = tablr(&[&wide, "-f", "latex", "--caption", "W"]);
+    assert!(
+        err.contains("spans both columns") && !err.contains("split"),
+        "{err}"
+    );
+    assert!(frag.contains("\\begin{table*}"), "{frag}");
+    assert_eq!(frag.matches("Heading 0").count(), 1, "{frag}");
+    assert!(frag.contains("Heading 8"), "{frag}");
 }
 
 #[test]
