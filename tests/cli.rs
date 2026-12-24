@@ -64,6 +64,23 @@ fn workbook(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn sniffs_delimiter_outside_quoted_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quoted.csv");
+    let csv = path.to_str().unwrap();
+    for contents in [
+        "Name;\"City, State, Country\"\nAlice;\"Boston, MA, USA\"\n",
+        "\"Details, \"\"quoted\"\",\ncontinued\";Name\n\"a, b, c\";Alice\n",
+    ] {
+        std::fs::write(&path, contents).unwrap();
+        let automatic = ok(&[csv, "-f", "md"]);
+        let explicit = ok(&[csv, "-f", "md", "--delimiter", ";"]);
+        assert_eq!(automatic, explicit);
+        assert!(automatic.contains("Alice"));
+    }
+}
+
+#[test]
 fn lists_and_selects_excel_sheets() {
     let dir = tempfile::tempdir().unwrap();
     let book = workbook(dir.path());
