@@ -234,11 +234,31 @@ fn sniff_delimiter(text: &str, path: Option<&Path>) -> u8 {
     if ext == "tsv" || ext == "tab" {
         return b'\t';
     }
-    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    (*b",;\t|")
+    let delimiters = *b",;\t|";
+    let mut counts = [0; 4];
+    let mut quoted = false;
+    for byte in text
+        .split_inclusive('\n')
+        .skip_while(|line| line.trim().is_empty())
+        .flat_map(str::bytes)
+    {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\r' | b'\n' if !quoted => break,
+            _ if !quoted => {
+                if let Some(i) = delimiters.iter().position(|&d| d == byte) {
+                    counts[i] += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    delimiters
         .into_iter()
-        .max_by_key(|&d| first.bytes().filter(|&b| b == d).count())
-        .filter(|&d| first.as_bytes().contains(&d))
+        .zip(counts)
+        .max_by_key(|&(_, count)| count)
+        .filter(|&(_, count)| count > 0)
+        .map(|(delim, _)| delim)
         .unwrap_or(b',')
 }
 
